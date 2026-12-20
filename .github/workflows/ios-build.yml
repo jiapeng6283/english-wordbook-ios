@@ -11,7 +11,7 @@ permissions:
 jobs:
   build-and-test:
     name: 编译并运行单元测试 (macOS + Xcode)
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 45
 
     steps:
