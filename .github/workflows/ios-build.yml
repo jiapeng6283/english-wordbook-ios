@@ -24,6 +24,18 @@ jobs:
           set -eo pipefail
           echo "仓库顶层文件："
           ls -la
+          extract_zip() {
+            if command -v python3 >/dev/null 2>&1; then
+              python3 -m zipfile -e "$1" . && return 0
+            fi
+            if command -v ditto >/dev/null 2>&1; then
+              ditto -x -k "$1" . && return 0
+            fi
+            if command -v unzip >/dev/null 2>&1; then
+              unzip -o "$1" -d . && return 0
+            fi
+            return 1
+          }
           PROJECT=$(find . -type d -name "EnglishWordBook.xcodeproj" -not -path "./.git/*" -print -quit)
           if [ -z "${PROJECT}" ]; then
             ZIP=""
@@ -38,7 +50,7 @@ jobs:
               exit 1
             fi
             echo "找到压缩包：${ZIP}，开始解压"
-            if ! unzip -q -o "${ZIP}" -d .; then
+            if ! extract_zip "${ZIP}"; then
               echo "::error::解压 ${ZIP} 失败：压缩包可能已损坏，或上传的不是 zip 文件。"
               exit 1
             fi
@@ -103,6 +115,29 @@ jobs:
             -derivedDataPath build \
             -quiet 2>&1 | tee xcodebuild.log
 
+      - name: 打包未签名安装包（IPA，供 Windows 侧载安装）
+        if: success()
+        run: |
+          set -eo pipefail
+          cd "${{ steps.locate.outputs.project_dir }}"
+          xcodebuild build \
+            -project EnglishWordBook.xcodeproj \
+            -scheme EnglishWordBook \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build-device \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            -quiet 2>&1 | tee ipa-build.log
+          APP="build-device/Build/Products/Release-iphoneos/EnglishWordBook.app"
+          test -d "$APP"
+          rm -rf Payload EnglishWordBook-unsigned.ipa
+          mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qry EnglishWordBook-unsigned.ipa Payload
+          ls -lh EnglishWordBook-unsigned.ipa
+
       - name: 写入成功摘要
         if: success()
         run: |
@@ -110,22 +145,29 @@ jobs:
             echo "## ✅ 编译成功，全部单元测试通过"
             echo ""
             echo "Xcode 已经真正编译了 EnglishWordBook，并在 iPhone 模拟器里运行了全部 XCTest 单元测试。"
-            echo "接下来可以在 Mac 上按 README 的步骤运行模拟器 / 安装到 iPhone。"
+            echo ""
+            echo "**未签名安装包已生成：** 在本页面底部的 **Artifacts** 区域下载 `ios-unsigned-ipa`（下载后解压得到 `EnglishWordBook-unsigned.ipa`）。"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: 汇总报错行（失败时）
         if: failure()
         run: |
-          LOG="${{ steps.locate.outputs.project_dir }}/xcodebuild.log"
+          LOG_DIR="${{ steps.locate.outputs.project_dir }}"
           {
             echo "## ❌ 构建或测试失败"
             echo ""
             echo "### 关键报错行"
             echo '```'
-            if [ -f "$LOG" ]; then
-              grep -E "error:|failed|Testing failed|TEST FAILED|BUILD FAILED|Assertion|Fatal error" "$LOG" | head -n 80 || true
-            else
-              echo "没有生成 xcodebuild.log（失败发生在编译开始之前，请查看上面失败步骤的日志）。"
+            FOUND=0
+            for NAME in xcodebuild.log ipa-build.log; do
+              if [ -f "$LOG_DIR/$NAME" ]; then
+                FOUND=1
+                echo "--- $NAME ---"
+                grep -E "error:|failed|Testing failed|TEST FAILED|BUILD FAILED|Assertion|Fatal error" "$LOG_DIR/$NAME" | head -n 60 || true
+              fi
+            done
+            if [ "$FOUND" -eq 0 ]; then
+              echo "没有生成编译日志（失败发生在编译开始之前，请查看上面失败步骤的日志）。"
             fi
             echo '```'
             echo ""
@@ -137,5 +179,15 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: xcodebuild-log
-          path: ${{ steps.locate.outputs.project_dir }}/xcodebuild.log
+          path: |
+            ${{ steps.locate.outputs.project_dir }}/xcodebuild.log
+            ${{ steps.locate.outputs.project_dir }}/ipa-build.log
           if-no-files-found: ignore
+
+      - name: 上传未签名安装包 IPA
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-unsigned-ipa
+          path: ${{ steps.locate.outputs.project_dir }}/EnglishWordBook-unsigned.ipa
+          if-no-files-found: error
