@@ -21,28 +21,41 @@ jobs:
       - name: 解压工程压缩包并定位 Xcode 工程
         id: locate
         run: |
-          set -euo pipefail
-          if [ ! -d "EnglishWordBook.xcodeproj" ]; then
-            ZIP=$(find . -maxdepth 2 -type f -name "*.zip" ! -path "./.git/*" | head -n 1)
-            if [ -z "$ZIP" ]; then
-              echo "::error::仓库里没有找到 Xcode 工程，也没有找到 .zip 压缩包。请把 EnglishWordBook-source.zip 上传到仓库根目录。"
+          set -eo pipefail
+          echo "仓库顶层文件："
+          ls -la
+          PROJECT=$(find . -type d -name "EnglishWordBook.xcodeproj" -not -path "./.git/*" -print -quit)
+          if [ -z "${PROJECT}" ]; then
+            ZIP=""
+            for candidate in "EnglishWordBook-source.zip" $(find . -maxdepth 3 -type f -name "*.zip" -not -path "./.git/*" -print); do
+              if [ -f "$candidate" ]; then
+                ZIP="$candidate"
+                break
+              fi
+            done
+            if [ -z "${ZIP}" ]; then
+              echo "::error::没有找到工程文件夹，也没有找到 .zip 压缩包。请把 EnglishWordBook-source.zip 上传到仓库最外层。"
               exit 1
             fi
-            echo "找到压缩包：$ZIP，正在解压…"
-            unzip -q -o "$ZIP" -d .
+            echo "找到压缩包：${ZIP}，开始解压"
+            if ! unzip -q -o "${ZIP}" -d .; then
+              echo "::error::解压 ${ZIP} 失败：压缩包可能已损坏，或上传的不是 zip 文件。"
+              exit 1
+            fi
+            PROJECT=$(find . -type d -name "EnglishWordBook.xcodeproj" -not -path "./.git/*" -print -quit)
           fi
-          PROJECT=$(find . -type d -name "EnglishWordBook.xcodeproj" ! -path "./.git/*" | head -n 1)
-          if [ -z "$PROJECT" ]; then
-            echo "::error::解压后没有找到 EnglishWordBook.xcodeproj。"
+          if [ -z "${PROJECT}" ]; then
+            echo "::error::解压后没有找到 EnglishWordBook.xcodeproj。当前文件如下："
+            find . -maxdepth 3 -not -path "./.git/*" -print
             exit 1
           fi
-          DIR=$(dirname "$PROJECT")
-          echo "工程目录：$DIR"
-          echo "project_dir=$DIR" >> "$GITHUB_OUTPUT"
+          DIR=$(dirname "${PROJECT}")
+          echo "工程目录：${DIR}"
+          echo "project_dir=${DIR}" >> "$GITHUB_OUTPUT"
 
       - name: 显示 Xcode 与 Swift 版本
         run: |
-          set -euo pipefail
+          set -eo pipefail
           xcode-select -p
           xcodebuild -version
           swift --version
@@ -50,7 +63,7 @@ jobs:
       - name: 选择一个可用的 iPhone 模拟器
         id: simulator
         run: |
-          set -euo pipefail
+          set -eo pipefail
           xcrun simctl list devices available -j > simulators.json
           UDID=$(python3 - <<'PY'
           import json
@@ -81,7 +94,7 @@ jobs:
 
       - name: 用 Xcode 编译并运行全部单元测试
         run: |
-          set -euo pipefail
+          set -eo pipefail
           cd "${{ steps.locate.outputs.project_dir }}"
           xcodebuild test \
             -project EnglishWordBook.xcodeproj \
