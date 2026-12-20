@@ -1,0 +1,128 @@
+name: iOS Build & Tests
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: 编译并运行单元测试 (macOS + Xcode)
+    runs-on: macos-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: 获取仓库文件
+        uses: actions/checkout@v4
+
+      - name: 解压工程压缩包并定位 Xcode 工程
+        id: locate
+        run: |
+          set -euo pipefail
+          if [ ! -d "EnglishWordBook.xcodeproj" ]; then
+            ZIP=$(find . -maxdepth 2 -type f -name "*.zip" ! -path "./.git/*" | head -n 1)
+            if [ -z "$ZIP" ]; then
+              echo "::error::仓库里没有找到 Xcode 工程，也没有找到 .zip 压缩包。请把 EnglishWordBook-source.zip 上传到仓库根目录。"
+              exit 1
+            fi
+            echo "找到压缩包：$ZIP，正在解压…"
+            unzip -q -o "$ZIP" -d .
+          fi
+          PROJECT=$(find . -type d -name "EnglishWordBook.xcodeproj" ! -path "./.git/*" | head -n 1)
+          if [ -z "$PROJECT" ]; then
+            echo "::error::解压后没有找到 EnglishWordBook.xcodeproj。"
+            exit 1
+          fi
+          DIR=$(dirname "$PROJECT")
+          echo "工程目录：$DIR"
+          echo "project_dir=$DIR" >> "$GITHUB_OUTPUT"
+
+      - name: 显示 Xcode 与 Swift 版本
+        run: |
+          set -euo pipefail
+          xcode-select -p
+          xcodebuild -version
+          swift --version
+
+      - name: 选择一个可用的 iPhone 模拟器
+        id: simulator
+        run: |
+          set -euo pipefail
+          xcrun simctl list devices available -j > simulators.json
+          UDID=$(python3 - <<'PY'
+          import json
+
+          with open("simulators.json", encoding="utf-8") as handle:
+              data = json.load(handle)["devices"]
+
+          def version_key(runtime):
+              tail = runtime.split("SimRuntime.iOS-")[-1]
+              return tuple(int(part) for part in tail.split("-") if part.isdigit())
+
+          candidates = []
+          for runtime, devices in data.items():
+              if "iOS" not in runtime:
+                  continue
+              for device in devices:
+                  if device.get("isAvailable") and device.get("name", "").startswith("iPhone"):
+                      candidates.append((runtime, device["name"], device["udid"]))
+
+          candidates.sort(key=lambda item: (version_key(item[0]), item[1]))
+          if not candidates:
+              raise SystemExit("没有找到可用的 iPhone 模拟器")
+          print(candidates[-1][2])
+          PY
+          )
+          echo "选中的模拟器 UDID：$UDID"
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+
+      - name: 用 Xcode 编译并运行全部单元测试
+        run: |
+          set -euo pipefail
+          cd "${{ steps.locate.outputs.project_dir }}"
+          xcodebuild test \
+            -project EnglishWordBook.xcodeproj \
+            -scheme EnglishWordBook \
+            -destination "platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}" \
+            -derivedDataPath build \
+            -quiet 2>&1 | tee xcodebuild.log
+
+      - name: 写入成功摘要
+        if: success()
+        run: |
+          {
+            echo "## ✅ 编译成功，全部单元测试通过"
+            echo ""
+            echo "Xcode 已经真正编译了 EnglishWordBook，并在 iPhone 模拟器里运行了全部 XCTest 单元测试。"
+            echo "接下来可以在 Mac 上按 README 的步骤运行模拟器 / 安装到 iPhone。"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 汇总报错行（失败时）
+        if: failure()
+        run: |
+          LOG="${{ steps.locate.outputs.project_dir }}/xcodebuild.log"
+          {
+            echo "## ❌ 构建或测试失败"
+            echo ""
+            echo "### 关键报错行"
+            echo '```'
+            if [ -f "$LOG" ]; then
+              grep -E "error:|failed|Testing failed|TEST FAILED|BUILD FAILED|Assertion|Fatal error" "$LOG" | head -n 80 || true
+            else
+              echo "没有生成 xcodebuild.log（失败发生在编译开始之前，请查看上面失败步骤的日志）。"
+            fi
+            echo '```'
+            echo ""
+            echo "完整日志：请在本页面展开上方失败的步骤，或在本次运行的 Artifacts 区域下载 xcodebuild-log。"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 上传完整编译日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: ${{ steps.locate.outputs.project_dir }}/xcodebuild.log
+          if-no-files-found: ignore
